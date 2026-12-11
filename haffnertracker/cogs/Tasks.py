@@ -24,6 +24,8 @@ class Tasks(commands.Cog):
         self.client = client
         self._persisted_on: str | None = None
         self.last_quote: Quote | None = None
+        # Whether the price messages were last rendered during market hours; None until the first render.
+        self._rendered_open: bool | None = None
         self.news_loop.start()
         self.price_loop.start()
         self.forum_loop.start()
@@ -140,17 +142,21 @@ class Tasks(commands.Cog):
 
         if not is_market_hours(now):
             # The price doesn't change outside market hours, so don't scrape; just keep the last known quote at the
-            # bottom of the channel if someone has posted below it (or it doesn't exist yet).
-            if await self._any_stale_price_message():
+            # bottom of the channel if someone has posted below it (or it doesn't exist yet). On the first tick after
+            # the close (or a restart) every message is refreshed once so its market status stops saying "open".
+            refresh_all = self._rendered_open is not False
+            if refresh_all or await self._any_stale_price_message():
                 quote = self.last_quote or await stock_service.get_quote(self.client.session)
                 self.last_quote = quote
-                await self.update_price_messages(quote, only_stale=True)
+                await self.update_price_messages(quote, only_stale=not refresh_all)
+                self._rendered_open = False
             return
 
         quote = await stock_service.get_quote(self.client.session)
         self.last_quote = quote
         await self.check_alerts(quote)
         await self.update_price_messages(quote)
+        self._rendered_open = True
         await self.persist_quote(quote, now, market_close_time(now))
 
     @price_loop.before_loop
